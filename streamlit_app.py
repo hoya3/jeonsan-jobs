@@ -193,7 +193,7 @@ RATE_COLUMN = st.column_config.NumberColumn("경쟁률", format="%.1f : 1")
 st.set_page_config(
     page_title="전산직 채용 모아보기", page_icon=":material/work:", layout="wide"
 )
-st.title("전산직 채용 모아보기", anchor=False)
+st.header("전산직 채용 모아보기", anchor=False)
 
 modified = tuple(p.stat().st_mtime for p in (BASE_CSV, COLLECTED_CSV) if p.exists())
 postings = add_status(load_postings(modified), datetime.now(KST).date())
@@ -205,44 +205,32 @@ st.caption(
 query = st.text_input(
     "기관·직렬 검색", key="q", bind="query-params", placeholder="예: 한국전력, 정보보안"
 )
-regions = st.pills(
-    "근무지", REGIONS, selection_mode="multi", key="region", bind="query-params"
-)
-certs = st.pills(
-    "자격증·어학 언급",
-    list(CERT_KEYWORDS),
-    selection_mode="multi",
-    key="cert",
-    bind="query-params",
-    help="응시자격이나 우대사항 원문에 하나라도 나오는 공고입니다. 필수인지 가점인지는 원문을 확인하세요.",
-)
-hide_limited = st.toggle(
-    "보훈·장애·고졸 제한 공고 숨기기", value=True, key="open_only", bind="query-params"
-)
+with st.expander("필터: 근무지, 자격증, 제한 공고", icon=":material/tune:"):
+    regions = st.pills(
+        "근무지", REGIONS, selection_mode="multi", key="region", bind="query-params"
+    )
+    certs = st.pills(
+        "자격증·어학 언급",
+        list(CERT_KEYWORDS),
+        selection_mode="multi",
+        key="cert",
+        bind="query-params",
+        help="응시자격이나 우대사항 원문에 하나라도 나오는 공고입니다. 필수인지 가점인지는 원문을 확인하세요.",
+    )
+    hide_limited = st.toggle(
+        "보훈·장애·고졸 제한 공고 숨기기", value=True, key="open_only", bind="query-params"
+    )
+
+# 필터를 접어도 무엇이 걸려 있는지 보이게 한다.
+active = [*regions, *certs] + ([] if hide_limited else ["제한 공고 포함"])
+if active:
+    st.caption(f"적용된 필터: {', '.join(active)}")
 
 filtered = apply_filters(postings, query, regions, hide_limited)
 if certs:
     filtered = filtered[filtered["자격증·어학"].map(lambda v: bool(set(v) & set(certs)))]
 
-if filtered.empty:
-    st.info("조건에 맞는 공고가 없습니다. 필터를 줄여보세요.", icon=":material/search_off:")
-    st.stop()
-
 confirmed = filtered[filtered["확정"]]
-median_rate = confirmed["경쟁률값"].median()
-with st.container(horizontal=True):
-    st.metric("전산 모집 확인된 기관", f"{confirmed['기관'].nunique()}곳", border=True)
-    st.metric("전산 모집 확인된 공고", f"{confirmed['공고'].nunique()}건", border=True)
-    st.metric(
-        "접수 중 (미확인 포함)",
-        f"{filtered.loc[filtered['상태'] == '접수 중', '공고'].nunique()}건",
-        border=True,
-    )
-    st.metric(
-        "경쟁률 중앙값",
-        "-" if pd.isna(median_rate) else f"{median_rate:.0f} : 1",
-        border=True,
-    )
 
 # 필터가 바뀌면 행 순서도 바뀌므로 표의 key를 바꿔 이전 선택을 지운다.
 filter_id = f"{query}-{regions}-{certs}-{hide_limited}"
@@ -255,10 +243,6 @@ with year_tab:
     else:
         history = load_history(HISTORY_CSV.stat().st_mtime)
         years = sorted(history["연도"].unique())
-        st.caption(
-            "연도별 경쟁률은 그해 전산직 전체 지원자를 전체 합격자로 나눈 값입니다. "
-            "기간제와 대체인력은 뺐고, 아직 결과가 안 나온 공고는 포함되지 않습니다."
-        )
         if certs:
             st.caption("자격증·어학 필터는 이 탭에 적용되지 않습니다.")
         only_repeated = st.toggle("2개 연도 이상 결과가 있는 기관만", value=True, key="repeated")
@@ -311,41 +295,63 @@ with year_tab:
                     alt="선택한 기관의 연도별 전산 직렬과 결과",
                 )
 
+        st.caption(
+            "연도별 경쟁률은 그해 전산직 전체 지원자를 전체 합격자로 나눈 값입니다. "
+            "기간제와 대체인력은 뺐고, 아직 결과가 안 나온 공고는 포함되지 않습니다."
+        )
+
 with compare_tab:
-    orgs = summarize_orgs(confirmed)
-    st.caption("전산직 모집이 확인된 공고만 모아 경쟁률이 낮은 순으로 보여줍니다. 행을 선택하면 그 기관의 공고 이력이 나옵니다.")
-    org_event = st.dataframe(
-        orgs,
-        column_config={
-            "기관": st.column_config.TextColumn(pinned=True),
-            "합격자": st.column_config.NumberColumn("합격자 합계", format="%d명"),
-            "경쟁률_중앙": st.column_config.NumberColumn("경쟁률 중앙값", format="%.1f : 1"),
-            "경쟁률_최저": st.column_config.NumberColumn("최저", format="%.1f : 1"),
-            "경쟁률_최고": st.column_config.NumberColumn("최고", format="%.1f : 1"),
-            "전형": st.column_config.ListColumn("전형 키워드"),
-            "최근마감": st.column_config.DateColumn("최근 마감일", format="YYYY-MM-DD"),
-        },
-        hide_index=True,
-        on_select="rerun",
-        selection_mode="single-row",
-        key=f"orgs-{filter_id}",
-        alt="기관별 전산직 공고 수, 합격자, 경쟁률, 전형 비교",
-    )
-    if org_event.selection.rows:
-        org = orgs.iloc[org_event.selection.rows[0]]["기관"]
-        org_postings = confirmed[confirmed["기관"] == org].sort_values("마감일", ascending=False)
-        st.subheader(f"{org} 공고 이력", anchor=False)
-        st.dataframe(
-            org_postings[["공고명", "직렬", "마감일", "합격자", "경쟁률값", "전형 키워드", "공고"]],
+    if confirmed.empty:
+        st.info("조건에 맞는 공고가 없습니다. 필터를 줄여보세요.")
+    else:
+        median_rate = confirmed["경쟁률값"].median()
+        with st.container(horizontal=True):
+            st.metric("전산 모집 확인된 기관", f"{confirmed['기관'].nunique()}곳", border=True)
+            st.metric("전산 모집 확인된 공고", f"{confirmed['공고'].nunique()}건", border=True)
+            st.metric(
+                "접수 중 (미확인 포함)",
+                f"{filtered.loc[filtered['상태'] == '접수 중', '공고'].nunique()}건",
+                border=True,
+            )
+            st.metric(
+                "경쟁률 중앙값",
+                "-" if pd.isna(median_rate) else f"{median_rate:.0f} : 1",
+                border=True,
+            )
+        orgs = summarize_orgs(confirmed)
+        st.caption("전산직 모집이 확인된 공고만 모아 경쟁률이 낮은 순으로 보여줍니다. 행을 선택하면 그 기관의 공고 이력이 나옵니다.")
+        org_event = st.dataframe(
+            orgs,
             column_config={
-                "마감일": st.column_config.DateColumn(format="YYYY-MM-DD"),
-                "합격자": st.column_config.NumberColumn(format="%d명"),
-                "경쟁률값": RATE_COLUMN,
-                "공고": st.column_config.LinkColumn("원문", display_text="열기"),
+                "기관": st.column_config.TextColumn(pinned=True),
+                "합격자": st.column_config.NumberColumn("합격자 합계", format="%d명"),
+                "경쟁률_중앙": st.column_config.NumberColumn("경쟁률 중앙값", format="%.1f : 1"),
+                "경쟁률_최저": st.column_config.NumberColumn("최저", format="%.1f : 1"),
+                "경쟁률_최고": st.column_config.NumberColumn("최고", format="%.1f : 1"),
+                "전형": st.column_config.ListColumn("전형 키워드"),
+                "최근마감": st.column_config.DateColumn("최근 마감일", format="YYYY-MM-DD"),
             },
             hide_index=True,
-            alt="선택한 기관의 전산직 공고 이력",
+            on_select="rerun",
+            selection_mode="single-row",
+            key=f"orgs-{filter_id}",
+            alt="기관별 전산직 공고 수, 합격자, 경쟁률, 전형 비교",
         )
+        if org_event.selection.rows:
+            org = orgs.iloc[org_event.selection.rows[0]]["기관"]
+            org_postings = confirmed[confirmed["기관"] == org].sort_values("마감일", ascending=False)
+            st.subheader(f"{org} 공고 이력", anchor=False)
+            st.dataframe(
+                org_postings[["공고명", "직렬", "마감일", "합격자", "경쟁률값", "전형 키워드", "공고"]],
+                column_config={
+                    "마감일": st.column_config.DateColumn(format="YYYY-MM-DD"),
+                    "합격자": st.column_config.NumberColumn(format="%d명"),
+                    "경쟁률값": RATE_COLUMN,
+                    "공고": st.column_config.LinkColumn("원문", display_text="열기"),
+                },
+                hide_index=True,
+                alt="선택한 기관의 전산직 공고 이력",
+            )
 
 with search_tab:
     status = st.segmented_control(
